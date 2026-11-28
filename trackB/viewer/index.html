@@ -1,0 +1,160 @@
+<!doctype html>
+<!-- ============================================================
+     UCC Trace Viewer v0 (Track B)
+     Ye ek hi file (HTML + CSS + JS) hai. Kisi server ki zaroorat nahi.
+     Kaam: trace.json padhkar board ka power aur temperature graph dikhana,
+     kernel ke counters ki table dikhana, aur ek "uniform estimate" chip grid dikhana.
+     Note: per-SM temperature yahan nahi hai. Wo v0 mein measured nahi hai.
+     ============================================================ -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>UCC Trace Viewer v0</title>
+<style>
+/* ---- Rang (colors) ek jagah: yahan badlo to poori file ka look badal jaata hai ---- */
+:root{--ink:#1a1d21;--muted:#5b6470;--line:#d7dce2;--bg:#fbfcfd;--warn:#8a5a00;--warnbg:#fff6e0}
+/* Box sizing aur body ka base font */
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,Arial,sans-serif;color:var(--ink);background:var(--bg);font-size:14px}
+/* Upar wali header bar (title + file chooser) */
+header{padding:14px 18px;border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+h1{font-size:17px;margin:0}
+/* Main grid: do columns; chhote screen par ek column (neeche wala media query) */
+main{display:grid;grid-template-columns:minmax(260px,1fr) minmax(280px,1.2fr);gap:16px;padding:16px 18px}
+@media (max-width:760px){main{grid-template-columns:1fr}}
+/* Har section ka card */
+.card{background:#fff;border:1px solid var(--line);border-radius:6px;padding:12px}
+.card h2{font-size:13px;margin:0 0 8px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.04em}
+/* Peela warning box: estimate ke baare mein chetavani */
+.note{border-left:4px solid var(--warn);background:var(--warnbg);padding:8px 10px;font-size:12.5px;margin:0 0 12px}
+table{width:100%;border-collapse:collapse;font-size:12.5px}th,td{padding:5px 6px;border-bottom:1px solid var(--line);text-align:left}
+th{color:var(--muted);font-weight:600}td.num{text-align:right;font-variant-numeric:tabular-nums}
+canvas{width:100%;height:auto;display:block}.legend{font-size:12px;color:var(--muted);margin-top:6px}
+button,input[type=file]{font-size:13px}
+</style></head>
+<body>
+<header>
+  <!-- Title -->
+  <h1>UCC Trace Viewer <span style="color:var(--muted);font-weight:400">v0 · Track B</span></h1>
+  <!-- Apni trace.json file chuno (optional; warna trace.json apne aap load hogi) -->
+  <input type="file" id="file" accept=".json,application/json">
+  <!-- Device aur file ka naam yahan dikhega -->
+  <span id="src" style="color:var(--muted);font-size:12.5px"></span>
+</header>
+<main>
+  <!-- Card 1: chip grid (estimate) -->
+  <section class="card">
+    <h2>Chip layout (T4, 40 SMs)</h2>
+    <div class="note">Per-SM values are not measured in v0. Every SM shows the same kernel-level activity, so the grid is a uniform estimate. It is not a temperature map.</div>
+    <canvas id="chip" width="520" height="300"></canvas>
+    <div class="legend" id="chipLegend"></div>
+  </section>
+  <!-- Card 2: power aur temperature ka graph (measured) -->
+  <section class="card">
+    <h2>Board power and temperature (measured, nvidia-smi)</h2>
+    <canvas id="chart" width="560" height="260"></canvas>
+    <div class="legend">Blue: power (W). Orange: temperature (°C). Shaded bands: kernel runs.</div>
+  </section>
+  <!-- Card 3: kernel counters ki table (poori chaudai) -->
+  <section class="card" style="grid-column:1/-1">
+    <h2>Kernel counters (Nsight Compute)</h2>
+    <table id="counters"><thead><tr><th>Kernel</th><th>Counter</th><th class="num">Value</th></tr></thead><tbody></tbody></table>
+  </section>
+  <!-- Card 4: har measured run ki table -->
+  <section class="card" style="grid-column:1/-1">
+    <h2>Measured runs</h2>
+    <table id="runs"><thead><tr><th>Workload</th><th class="num">Run</th><th class="num">Start (ms)</th><th class="num">End (ms)</th><th class="num">Mean power (W)</th><th class="num">Max temp (°C)</th><th class="num">Mean SM clock (MHz)</th><th class="num">Samples</th></tr></thead><tbody></tbody></table>
+  </section>
+</main>
+<script>
+// ---- Chhota helper: id se element lo (document.getElementById ka short naam) ----
+const $ = id => document.getElementById(id);
+
+// ---- Number ko text mein badlo, decimal digits ke saath. Null/undefined ho to "—" ----
+function fmt(v, d=1){ return v===null||v===undefined ? "—" : Number(v).toFixed(d); }
+
+// ---- Main function: trace object milne par poori screen bharo ----
+function render(trace){
+  // Header mein device ka naam, sm_arch aur trace version likho
+  $("src").textContent = `${trace.device.name} · ${trace.device.sm_arch} · trace v${trace.version}`;
+
+  // ---- Counters table: har kernel ke har counter ki ek row ----
+  const tb = $("counters").querySelector("tbody"); tb.innerHTML = "";   // purani rows hatao
+  for (const k of trace.kernels) for (const [n,v] of Object.entries(k.counters))
+    tb.insertAdjacentHTML("beforeend", `<tr><td>${k.name}</td><td>${n}</td><td class="num">${fmt(v,2)}</td></tr>`);
+
+  // ---- Runs table: har measurement (workload ka ek run) ki row ----
+  const rb = $("runs").querySelector("tbody"); rb.innerHTML = "";        // purani rows hatao
+  for (const m of trace.measurements)
+    rb.insertAdjacentHTML("beforeend", `<tr><td>${m.kernel}</td><td class="num">${m.run}</td><td class="num">${fmt(m.t_start_ms,0)}</td><td class="num">${fmt(m.t_end_ms,0)}</td><td class="num">${fmt(m.mean_power_w)}</td><td class="num">${fmt(m.max_temp_c,0)}</td><td class="num">${fmt(m.mean_sm_clock_mhz,0)}</td><td class="num">${m.samples}</td></tr>`);
+
+  // Dono canvas ko draw karo
+  drawChip(trace); drawChart(trace);
+}
+
+// ---- Chip grid: 8 columns x 5 rows = 40 SM. Sab ka rang ek jaisa (uniform estimate) ----
+function drawChip(trace){
+  const c = $("chip"), g = c.getContext("2d"); g.clearRect(0,0,c.width,c.height);
+  const cols=8, rows=5, pad=10, w=(c.width-pad*2)/cols, h=(c.height-pad*2)/rows;
+
+  // Sab measured runs ka mean power nikalo (jinka power number hai)
+  // uniform estimate: mean of the measured mean power, scaled to TDP share (labelled as estimate)
+  const p = trace.measurements.filter(m=>m.mean_power_w!=null).map(m=>m.mean_power_w);
+  // Average power ko TDP se bhaag do, 0 se 1 ke beech rakho (ye "share" hai)
+  const share = p.length ? Math.min(1, (p.reduce((a,b)=>a+b,0)/p.length)/trace.device.tdp_w) : 0;
+
+  for(let r=0;r<rows;r++) for(let k=0;k<cols;k++){
+    const i=r*cols+k;
+    if(i>=trace.device.sm_count) continue;             // 40 se zyada boxes nahi
+    const t = share;                                   // v0 mein har SM ke liye same value
+    // Rang: share badhne par laal, kam hone par narangi-neela
+    g.fillStyle = `rgb(${Math.round(255*t)},${Math.round(120*(1-t))},${Math.round(60*(1-t))})`;
+    g.fillRect(pad+k*w+2, pad+r*h+2, w-4, h-4);       // ek SM ka box (2px gap ke saath)
+  }
+  // Neeche legend mein saaf likho ki ye estimate hai, per-SM nahi
+  $("chipLegend").textContent = `Uniform estimate: ${(share*100).toFixed(0)}% of TDP (mean measured power over ${p.length} runs). Not per SM.`;
+}
+
+// ---- Power aur temperature ka line graph ----
+function drawChart(trace){
+  const c=$("chart"), g=c.getContext("2d"); g.clearRect(0,0,c.width,c.height);
+  // Sirf wo samples lo jinmein power value hai
+  const s=trace.power_samples.filter(x=>x.power_w!=null); if(!s.length) return;
+
+  // Graph ke margin (L=left, R=right, T=top, B=bottom) aur andar ka area (W, H)
+  const L=40,R=40,T=10,B=24, W=c.width-L-R, H=c.height-T-B;
+
+  // Scale ke liye max/min nikalo
+  const tmax=Math.max(...s.map(x=>x.t_ms)), pmax=Math.max(...s.map(x=>x.power_w))*1.1, tmin=Math.min(...s.map(x=>x.temp_c??Infinity));
+  const tempMin=Math.min(...s.filter(x=>x.temp_c!=null).map(x=>x.temp_c))-2, tempMax=Math.max(...s.filter(x=>x.temp_c!=null).map(x=>x.temp_c))+2;
+
+  // Time, power aur temperature ko canvas ke pixel position mein badalne wale functions
+  const X=t=>L+W*t/tmax, Y=p=>T+H*(1-p/pmax), YT=t=>T+H*(1-(t-tempMin)/(tempMax-tempMin));
+
+  // Kernel runs ki shaded patti (background mein)
+  g.fillStyle="rgba(31,78,121,0.08)";
+  for(const m of trace.measurements){ g.fillRect(X(m.t_start_ms),T,Math.max(2,X(m.t_end_ms)-X(m.t_start_ms)),H); }
+
+  // Axis ki lines (bayein aur neeche)
+  g.strokeStyle="#cfd6de"; g.beginPath(); g.moveTo(L,T); g.lineTo(L,T+H); g.lineTo(L+W,T+H); g.stroke();
+
+  // Labels: 0 W, max W, aur time
+  g.fillStyle="#5b6470"; g.font="11px system-ui"; g.fillText("0 W",4,T+H); g.fillText(Math.round(pmax)+" W",4,T+10);
+  g.fillText("time (ms)",L+W-50,c.height-6);
+
+  // Power ki line (neeli)
+  g.strokeStyle="#1f4e79"; g.lineWidth=2; g.beginPath();
+  s.forEach((x,i)=>{ const px=X(x.t_ms), py=Y(x.power_w); i?g.lineTo(px,py):g.moveTo(px,py); }); g.stroke();
+
+  // Temperature ki line (narangi)
+  g.strokeStyle="#c8702a"; g.beginPath();
+  s.filter(x=>x.temp_c!=null).forEach((x,i)=>{ const px=X(x.t_ms), py=YT(x.temp_c); i?g.lineTo(px,py):g.moveTo(px,py); }); g.stroke();
+  g.lineWidth=1;
+}
+
+// ---- Shuru mein trace.json apne aap load karne ki koshish (agar file same folder mein ho) ----
+async function loadDefault(){ try{ const r=await fetch("trace.json"); if(r.ok) render(await r.json()); }catch(e){} }
+
+// ---- Jab user file chune, to wahi file padho aur screen update karo ----
+$("file").addEventListener("change", async e=>{ const f=e.target.files[0]; if(!f) return; render(JSON.parse(await f.text())); $("src").textContent += ` · ${f.name}`; });
+
+// Page khulte hi default load try karo
+loadDefault();
+</script></body></html>
