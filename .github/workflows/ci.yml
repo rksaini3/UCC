@@ -20,4 +20,4 @@ jobs:
         run: cd build && ctest --output-on-failure
 
       - name: Check generated code
-        run: ./scripts/check_generated.sh
+        run: bash ./scripts/check_generated.sh
