@@ -90,4 +90,4 @@ GPUs in this environment. `make check` runs `nvcc`/`hipcc` when they are install
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+Apache 2.0 — see [LICENSE](LICENSE).
