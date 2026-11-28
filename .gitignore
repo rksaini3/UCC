@@ -8,3 +8,10 @@ cmake-build-*/
 *.out
 *.cu.out
 compile_commands.json
+
+# Track A / Track B के generated output
+out/
+results/
+*.ptx
+*.cubin
+*.bc
