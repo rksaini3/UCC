@@ -1,0 +1,23 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build-test-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install OpenMP runtime
+        run: sudo apt-get update && sudo apt-get install -y libomp-dev || true
+
+      - name: Configure and build
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
+
+      - name: Unit tests
+        run: cd build && ctest --output-on-failure
+
+      - name: Check generated code
+        run: ./scripts/check_generated.sh
